@@ -16,7 +16,7 @@ from xutils import utils
 sut_device_router = Router(tags=['SUT Device'])
 
 
-@sut_device_router.get('/product-names')
+@sut_device_router.get('/product-names', response=dict)
 def get_product_names(request: HttpRequest):
     """获取所有产品系列名称（去重）"""
     from django.db.models import Count
@@ -44,7 +44,7 @@ def get_product_names(request: HttpRequest):
     return resp.as_dict()
 
 
-@sut_device_router.get('/asic-names')
+@sut_device_router.get('/asic-names', response=dict)
 def get_asic_names(request: HttpRequest, productName: str = None):
     """获取 ASIC 名称列表（可根据 productName 过滤）"""
     queryset = models.SutDevice.objects.filter(asic_name__isnull=False)
@@ -74,7 +74,7 @@ def get_asic_names(request: HttpRequest, productName: str = None):
     return resp.as_dict()
 
 
-@sut_device_router.get('/machines')
+@sut_device_router.get('/machines', response=dict)
 def get_machines_by_selection(request: HttpRequest, 
                                productName: str = None, 
                                asicName: str = None):
@@ -123,38 +123,65 @@ def get_machines_by_selection(request: HttpRequest,
         return resp.as_dict()
 
 
-@sut_device_router.get('/list')
+@sut_device_router.get('/list', response=dict)
 def list_sut_devices(request: HttpRequest, 
                      hostname: str = None,
                      gpu_model: str = None,
                      page: int = 1,
                      size: int = 10):
     """获取测试设备列表"""
-    queryset = models.SutDevice.objects.all()
+    from django.db import connection
+    
+    # 构建 SQL 查询（使用原始 SQL 绕过 ORM 缓存问题）
+    where_clauses = []
+    params = []
     
     if hostname:
-        queryset = queryset.filter(hostname__icontains=hostname)
+        where_clauses.append("hostname ILIKE %s")
+        params.append(f'%{hostname}%')
     if gpu_model:
-        queryset = queryset.filter(gpu_model__icontains=gpu_model)
+        where_clauses.append("gpu_model ILIKE %s")
+        params.append(f'%{gpu_model}%')
     
-    total = queryset.count()
-    devices = queryset.order_by('-created_at')[(page-1)*size:page*size]
+    where_sql = "WHERE " + " AND ".join(where_clauses) if where_clauses else ""
+    
+    # 获取总数
+    count_sql = f"SELECT COUNT(*) FROM sut_devices {where_sql}"
+    with connection.cursor() as cursor:
+        cursor.execute(count_sql, params)
+        total = cursor.fetchone()[0]
+    
+    # 获取数据列表
+    offset = (page - 1) * size
+    list_sql = f"""
+        SELECT id, hostname, asic_name, product_name, ip_address, 
+               device_id, rev_id, gpu_series, gpu_model, created_at, updated_at
+        FROM sut_devices 
+        {where_sql}
+        ORDER BY created_at DESC
+        LIMIT %s OFFSET %s
+    """
+    
+    with connection.cursor() as cursor:
+        cursor.execute(list_sql, params + [size, offset])
+        columns = [col[0] for col in cursor.description]
+        devices = [dict(zip(columns, row)) for row in cursor.fetchall()]
     
     data = {
         'total': total,
         'list': [
             {
-                'id': d.id,
-                'hostname': d.hostname,
-                'asicName': d.asic_name,
-                'productName': d.product_name,
-                'ipAddress': d.ip_address,
-                'deviceId': d.device_id,
-                'revId': d.rev_id,
-                'gpuSeries': d.gpu_series,
-                'gpuModel': d.gpu_model,
-                'createdAt': utils.dateformat(d.created_at),
-                'updatedAt': utils.dateformat(d.updated_at),
+                'id': d['id'],
+                'hostname': d['hostname'],
+                'asicName': d['asic_name'],
+                'productName': d['product_name'],
+                'ipAddress': str(d['ip_address']) if d['ip_address'] else None,
+                'deviceId': d['device_id'],
+                'revId': d['rev_id'],
+                'gpuSeries': d['gpu_series'],
+                'gpuModel': d['gpu_model'],
+                'createdAt': utils.dateformat(d['created_at']),
+                'updatedAt': utils.dateformat(d['updated_at']),
             }
             for d in devices
         ]
@@ -165,7 +192,82 @@ def list_sut_devices(request: HttpRequest,
     return resp.as_dict()
 
 
-@sut_device_router.get('/{device_id}')
+@sut_device_router.get('/gpu-options', response=dict)
+def get_gpu_options(request: HttpRequest):
+    """获取 GPU ASIC 名称选项列表（去重）"""
+    try:
+        # 从数据库中获取所有不为空的 asic_name，并去重
+        asic_names = models.SutDevice.objects.exclude(
+            asic_name__isnull=True
+        ).exclude(
+            asic_name__exact=''
+        ).values_list('asic_name', flat=True).distinct().order_by('asic_name')
+        
+        data = [
+            {'label': name, 'value': name}
+            for name in asic_names
+        ]
+        
+        resp = utils.RespSuccessTempl()
+        resp.data = data
+        return resp.as_dict()
+    except Exception as e:
+        resp = utils.RespFailedTempl()
+        resp.data = f'获取 GPU 选项失败: {str(e)}'
+        return resp.as_dict()
+
+
+@sut_device_router.get('/gpu-series-options', response=dict)
+def get_gpu_series_options(request: HttpRequest):
+    """获取 GPU 系列选项列表（去重）"""
+    try:
+        # 从数据库中获取所有不为空的 gpu_series，并去重
+        gpu_series_list = models.SutDevice.objects.exclude(
+            gpu_series__isnull=True
+        ).exclude(
+            gpu_series__exact=''
+        ).values_list('gpu_series', flat=True).distinct().order_by('gpu_series')
+        
+        data = [
+            {'label': series, 'value': series}
+            for series in gpu_series_list
+        ]
+        
+        resp = utils.RespSuccessTempl()
+        resp.data = data
+        return resp.as_dict()
+    except Exception as e:
+        resp = utils.RespFailedTempl()
+        resp.data = f'获取 GPU 系列选项失败: {str(e)}'
+        return resp.as_dict()
+
+
+@sut_device_router.get('/gpu-model-options', response=dict)
+def get_gpu_model_options(request: HttpRequest):
+    """获取 GPU 型号选项列表（去重）"""
+    try:
+        # 从数据库中获取所有不为空的 gpu_model，并去重
+        gpu_models = models.SutDevice.objects.exclude(
+            gpu_model__isnull=True
+        ).exclude(
+            gpu_model__exact=''
+        ).values_list('gpu_model', flat=True).distinct().order_by('gpu_model')
+        
+        data = [
+            {'label': model, 'value': model}
+            for model in gpu_models
+        ]
+        
+        resp = utils.RespSuccessTempl()
+        resp.data = data
+        return resp.as_dict()
+    except Exception as e:
+        resp = utils.RespFailedTempl()
+        resp.data = f'获取 GPU 型号选项失败: {str(e)}'
+        return resp.as_dict()
+
+
+@sut_device_router.get('/{device_id}', response=dict)
 def get_sut_device(request: HttpRequest, device_id: int):
     """获取单个测试设备详情"""
     try:
@@ -192,7 +294,7 @@ def get_sut_device(request: HttpRequest, device_id: int):
         return resp.as_dict()
 
 
-@sut_device_router.post('')
+@sut_device_router.post('', response=dict)
 def create_sut_device(request: HttpRequest, payload: schemas.SutDeviceIn):
     """创建测试设备"""
     try:
@@ -215,7 +317,7 @@ def create_sut_device(request: HttpRequest, payload: schemas.SutDeviceIn):
         return resp.as_dict()
 
 
-@sut_device_router.put('/{device_id}')
+@sut_device_router.put('/{device_id}', response=dict)
 def update_sut_device(request: HttpRequest, device_id: int, payload: schemas.SutDeviceIn):
     """更新测试设备"""
     try:
@@ -243,7 +345,7 @@ def update_sut_device(request: HttpRequest, device_id: int, payload: schemas.Sut
         return resp.as_dict()
 
 
-@sut_device_router.delete('/{device_ids}')
+@sut_device_router.delete('/{device_ids}', response=dict)
 def delete_sut_devices(request: HttpRequest, device_ids: str):
     """删除测试设备（支持批量）"""
     try:
@@ -266,7 +368,7 @@ def delete_sut_devices(request: HttpRequest, device_ids: str):
 os_config_router = Router(tags=['OS Config'])
 
 
-@os_config_router.get('/list')
+@os_config_router.get('/list', response=dict)
 def list_os_configs(request: HttpRequest,
                    os_family: str = None,
                    page: int = 1,
@@ -300,7 +402,7 @@ def list_os_configs(request: HttpRequest,
     return resp.as_dict()
 
 
-@os_config_router.get('/options')
+@os_config_router.get('/options', response=dict)
 def get_os_options(request: HttpRequest):
     """获取所有 OS 选项（用于下拉框）"""
     configs = models.OsConfig.objects.all().order_by('os_family', 'version')
@@ -321,7 +423,7 @@ def get_os_options(request: HttpRequest):
     return resp.as_dict()
 
 
-@os_config_router.get('/{config_id}/kernels')
+@os_config_router.get('/{config_id}/kernels', response=dict)
 def get_os_kernels(request: HttpRequest, config_id: int):
     """获取指定 OS 配置支持的内核版本"""
     try:
@@ -346,7 +448,7 @@ def get_os_kernels(request: HttpRequest, config_id: int):
         return resp.as_dict()
 
 
-@os_config_router.get('/kernels/all')
+@os_config_router.get('/kernels/all', response=dict)
 def get_all_kernel_types(request: HttpRequest):
     """获取所有内核类型（去重）"""
     kernels = models.OsSupportedKernel.objects.values('kernel_version').distinct().order_by('kernel_version')
@@ -364,7 +466,7 @@ def get_all_kernel_types(request: HttpRequest):
     return resp.as_dict()
 
 
-@os_config_router.post('')
+@os_config_router.post('', response=dict)
 def create_os_config(request: HttpRequest, payload: schemas.OsConfigIn):
     """创建操作系统配置"""
     try:
@@ -389,7 +491,7 @@ def create_os_config(request: HttpRequest, payload: schemas.OsConfigIn):
 test_type_router = Router(tags=['Test Type'])
 
 
-@test_type_router.get('/list')
+@test_type_router.get('/list', response=dict)
 def list_test_types(request: HttpRequest):
     """获取所有测试类型"""
     types = models.TestType.objects.all().order_by('type_name')
@@ -409,7 +511,7 @@ def list_test_types(request: HttpRequest):
     return resp.as_dict()
 
 
-@test_type_router.get('/options')
+@test_type_router.get('/options', response=dict)
 def get_test_type_options(request: HttpRequest):
     """获取测试类型选项（用于下拉框）"""
     types = models.TestType.objects.all().order_by('type_name')
@@ -428,7 +530,7 @@ def get_test_type_options(request: HttpRequest):
     return resp.as_dict()
 
 
-@test_type_router.post('')
+@test_type_router.post('', response=dict)
 def create_test_type(request: HttpRequest, payload: schemas.TestTypeIn):
     """创建测试类型"""
     try:
@@ -451,7 +553,7 @@ def create_test_type(request: HttpRequest, payload: schemas.TestTypeIn):
 test_component_router = Router(tags=['Test Component'])
 
 
-@test_component_router.get('/list')
+@test_component_router.get('/list', response=dict)
 def list_test_components(request: HttpRequest,
                         test_type_id: int = None,
                         component_category: str = None):
@@ -480,7 +582,7 @@ def list_test_components(request: HttpRequest,
     return resp.as_dict()
 
 
-@test_component_router.post('')
+@test_component_router.post('', response=dict)
 def create_test_component(request: HttpRequest, payload: schemas.TestComponentIn):
     """创建测试组件"""
     try:
@@ -505,7 +607,7 @@ def create_test_component(request: HttpRequest, payload: schemas.TestComponentIn
 test_case_router = Router(tags=['Test Case'])
 
 
-@test_case_router.get('/search')
+@test_case_router.get('/search', response=dict)
 def search_test_cases(request: HttpRequest, keyword: str = ''):
     """搜索所有测试用例（用于搜索框自动完成）"""
     queryset = models.TestCase.objects.select_related(
@@ -537,7 +639,7 @@ def search_test_cases(request: HttpRequest, keyword: str = ''):
     return resp.as_dict()
 
 
-@test_case_router.get('/list')
+@test_case_router.get('/list', response=dict)
 def list_test_cases(request: HttpRequest,
                    test_component_id: int = None,
                    page: int = 1,
@@ -571,7 +673,7 @@ def list_test_cases(request: HttpRequest,
     return resp.as_dict()
 
 
-@test_case_router.post('')
+@test_case_router.post('', response=dict)
 def create_test_case(request: HttpRequest, payload: schemas.TestCaseIn):
     """创建测试用例"""
     try:
@@ -596,7 +698,7 @@ def create_test_case(request: HttpRequest, payload: schemas.TestCaseIn):
 test_plan_router = Router(tags=['Test Plan'])
 
 
-@test_plan_router.get('/list')
+@test_plan_router.get('/list', response=dict)
 def list_test_plans(request: HttpRequest,
                    plan_name: str = None,
                    page: int = 1,
@@ -632,7 +734,7 @@ def list_test_plans(request: HttpRequest,
     return resp.as_dict()
 
 
-@test_plan_router.get('/{plan_id}')
+@test_plan_router.get('/{plan_id}', response=dict)
 def get_test_plan(request: HttpRequest, plan_id: int):
     """获取测试计划详情（包含关联的测试用例）"""
     try:
@@ -670,7 +772,7 @@ def get_test_plan(request: HttpRequest, plan_id: int):
         return resp.as_dict()
 
 
-@test_plan_router.post('')
+@test_plan_router.post('', response=dict)
 def create_test_plan(request: HttpRequest, payload: schemas.TestPlanIn):
     """创建测试计划"""
     try:
@@ -690,7 +792,7 @@ def create_test_plan(request: HttpRequest, payload: schemas.TestPlanIn):
         return resp.as_dict()
 
 
-@test_plan_router.delete('/{plan_ids}')
+@test_plan_router.delete('/{plan_ids}', response=dict)
 def delete_test_plans(request: HttpRequest, plan_ids: str):
     """删除测试计划（支持批量）"""
     try:

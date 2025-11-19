@@ -28,7 +28,6 @@ APPEND_SLASH = False
 SECRET_KEY = "django-insecure-%^auk0o#pe)$w2_bnh%&#4bnzi%tn@946xk7p6wo(z$)ox0db7"
 
 # SECURITY WARNING: don't run with debug turned on in production!
-# DEBUG = True
 DEBUG = False
 
 ALLOWED_HOSTS = ["*"]
@@ -39,16 +38,19 @@ CORS_ORIGIN_ALLOW_ALL = True
 
 INSTALLED_APPS = [
     "corsheaders",
-    # 'django.contrib.admin',
+    'django.contrib.admin',
     "django.contrib.auth",
     "django.contrib.contenttypes",
-    # 'django.contrib.sessions',
-    # 'django.contrib.messages',
+    'django.contrib.sessions',  # 取消注释以支持会话功能
+    'django.contrib.messages',
     # 'django.contrib.staticfiles',
-    "xutils",  # 新的工具模块
-    "xauth",  # 合并了 xadmin_db 和 xadmin_auth
-    "xadmin_tpgen",  # TPGEN 保存计划管理
-    "tpgen.apps.TpgenConfig",
+    "xutils",
+    "xauth",  # 包含所有模型和逻辑（原 xdb + xauth）
+    "xcase",  # 用例管理模块
+    "tpgen",  # TPGEN 核心应用
+
+    "yaml_test_plan",  # YAML 测试计划验证应用
+    "xadmin_tpgen",  # TPGEN 管理后台
 ]
 
 MIDDLEWARE = [
@@ -58,7 +60,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    # 'django.contrib.messages.middleware.MessageMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_currentuser.middleware.ThreadLocalUserMiddleware",
 ]
@@ -90,27 +92,44 @@ WSGI_APPLICATION = "xadmin.wsgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
+        'CONN_HEALTH_CHECKS': True,  
         "NAME": "xadmin",
         "USER": "amd",
         "PASSWORD": "amdyes",
         "HOST": "10.67.167.53",
         "PORT": 5433,
-        # "HOST": "127.0.0.1",
-        # "PORT": 5432,
         "OPTIONS": {
             "options": "-c TimeZone=Asia/Shanghai",
         },
-    }
+        "ATOMIC_REQUESTS": False,  # 添加 ATOMIC_REQUESTS 配置
+    },
+
+    # tpdb 数据库配置已废弃，所有应用现在统一使用 xadmin 数据库
+    # "tpdb": {
+    #     "ENGINE": "django.db.backends.postgresql",
+    #     'CONN_HEALTH_CHECKS': True, 
+    #     "NAME": "tpdb",
+    #     "USER": "amd",
+    #     "PASSWORD": "amdyes",
+    #     "HOST": "10.67.167.53",
+    #     "PORT": 5433,
+    #     "OPTIONS": {
+    #         "options": "-c TimeZone=Asia/Shanghai",
+    #     },
+    #     "ATOMIC_REQUESTS": False,
+    # },
 }
+
+# 数据库路由配置 - 所有应用现在都使用 xadmin 数据库（tpdb_apps 列表已清空）
+DATABASE_ROUTERS = ['xadmin.database_router.UnifiedTpdbRouter']
 
 # Cache
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": "redis://10.67.167.53:6379/1",
+        "LOCATION": "redis://127.0.0.1:6379/1",
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "PASSWORD": "dsy_201411",
             "CONNECTION_POOL_KWARGS": {
                 "max_connections": 100,
                 "retry_on_timeout": True,
@@ -165,7 +184,7 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 MEDIA_URL = "/media/"
-MEDIA_ROOT = "/tmp"
+MEDIA_ROOT = BASE_DIR / "media"
 
 # Django Ninja JWT
 NINJA_JWT = {
@@ -181,12 +200,12 @@ NINJA_JWT = {
     "USER_ID_CLAIM": "user_id",
 }
 
-REDIS_HOST = "127.0.0.1"
+REDIS_HOST = "10.67.167.53"  # 远程 Redis 服务器
 REDIS_PORT = 6379
-REDIS_PASSWORD = "amdyes"
+REDIS_PASSWORD = "dsy_201411"  # 远程 Redis 密码
 REDIS_DB = 0
 
-TITW_SUPER_USER = "admin"
+# TITW_SUPER_USER = "admin"  # 已废弃：现在通过 is_system 字段判断系统用户
 TITW_DATE_FORMAT = "Y-m-d H:i:s"
 
 TITW_DATA_SCOPE = [
